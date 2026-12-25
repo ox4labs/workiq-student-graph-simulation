@@ -293,7 +293,87 @@ ACCOUNTS = {
         "subject": "sim-pairwise-subject-director-001",
     },
 }
-CLASS_MEMBERS = [EDUCATION_STUDENT, EDUCATION_TEACHER]
+
+
+# More pupils, whose classes are named the ways schools name them, so a client can be tested on working out what a
+# child studies. A class carries a course only when the school's SIS filled one in, so most here have none.
+def _made_class(key: str, name: str, grade: str | None, course_subject: str | None = None) -> dict:
+    made = {
+        "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"neomind-sim/class/{key}")),
+        "displayName": name,
+        "description": None,
+        "mailNickname": key,
+        "classCode": None,
+        "externalId": None,
+        "externalName": None,
+        "externalSource": "manual",
+        "externalSourceDetail": None,
+        "grade": grade,
+        "course": None,
+        "term": None,
+        "createdBy": {"user": {"displayName": "Demo Teacher", "id": TEACHER_ID}},
+    }
+    if course_subject:
+        made["course"] = {"courseNumber": None, "description": None, "displayName": None, "externalId": None, "subject": course_subject}
+    return made
+
+
+MORE_CLASSES = {
+    key: _made_class(key, name, grade, subject)
+    for key, name, grade, subject in (
+        ("maths4", "Year 4 Maths", "4", None),
+        ("science4", "Year 4 Science", "4", None),
+        ("4b", "Class 4B", "4", None),
+        ("4bsci", "4B Sci", "4", "Science"),
+        ("french4", "Year 4 French", "4", None),
+        ("football", "Football Club", None, None),
+        ("history5", "Year 5 History", "5", None),
+    )
+}
+
+
+def _pupil(name: str, number: int, grade: str, class_keys: tuple[str, ...]) -> tuple[str, dict]:
+    key, user_id = name.lower(), str(uuid.uuid5(uuid.NAMESPACE_URL, f"neomind-sim/pupil/{name.lower()}"))
+    who = {"displayName": f"{name} Demo", "givenName": name, "surname": "Demo", "mail": f"{key}.demo@neomind.test",
+           "userPrincipalName": f"{key}.demo@neomind.test", "id": user_id}
+    return user_id, {
+        "user": {**STUDENT, **who},
+        "education": {**EDUCATION_STUDENT, **who, "student": {
+            **EDUCATION_STUDENT["student"], "externalId": f"demo-student-{number:02d}", "grade": grade, "graduationYear": None,
+            "studentNumber": f"{number:04d}"}},
+        "classes": [MORE_CLASSES[k] for k in class_keys],
+        "schools": [SCHOOL],
+        "events": [],
+        "drive": {},
+        "auth_code": f"sim-auth-code-{key}-001",
+        "refresh_token": f"sim-refresh-token-{key}-001",
+        "graph_token": f"sim-graph-token-{key}-001",
+        "workiq_token": f"sim-workiq-token-{key}-001",
+        "subject": f"sim-pairwise-subject-{key}-001",
+    }
+
+
+ACCOUNTS.update([
+    _pupil("Ben", 11, "4", ("maths4", "science4")),  # one class for each subject
+    _pupil("Chloe", 12, "4", ("4b",)),  # one class for everything, which names no subject
+    _pupil("Dan", 13, "4", ("4bsci",)),  # a short name, with the subject in its course
+    _pupil("Elif", 14, "4", ("french4",)),
+    _pupil("Femi", 15, "5", ("football", "history5")),  # a club beside a lesson
+    _pupil("Grace", 16, "4", ("maths4", "science4")),
+])
+CLASSES = {CLASS_ID: CLASS, **{c["id"]: c for c in MORE_CLASSES.values()}}
+START_CLASSES = {user_id: list(account["classes"]) for user_id, account in ACCOUNTS.items()}
+
+
+def set_class_member(class_id: str, user_id: str, member: bool) -> None:
+    """Puts a person in a class or takes them out, as a school does between terms."""
+    kept = [c for c in ACCOUNTS[user_id]["classes"] if c["id"] != class_id]
+    ACCOUNTS[user_id]["classes"] = kept + ([CLASSES[class_id]] if member else [])
+
+
+def reset_classes() -> None:
+    for user_id, classes in START_CLASSES.items():
+        ACCOUNTS[user_id]["classes"] = list(classes)
 
 
 def _by(field: str) -> dict[str, str]:
@@ -393,21 +473,23 @@ def _school(match: re.Match, query: dict, me: str) -> tuple[int, dict]:
 
 
 def _class(match: re.Match, query: dict, me: str) -> tuple[int, dict]:
-    if match["cls"].lower() != CLASS_ID:
-        return _not_found(match["cls"])
-    return _entity("education/classes/$entity", CLASS)
+    found = CLASSES.get(match["cls"].lower())
+    return _entity("education/classes/$entity", found) if found else _not_found(match["cls"])
 
 
 def _class_members(match: re.Match, query: dict, me: str) -> tuple[int, dict]:
-    if match["cls"].lower() != CLASS_ID:
+    class_id = match["cls"].lower()
+    if class_id not in CLASSES:
         return _not_found(match["cls"])
-    return _collection("Collection(microsoft.graph.educationUser)", CLASS_MEMBERS)
+    members = [a["education"] for a in ACCOUNTS.values() if any(c["id"] == class_id for c in a["classes"])]
+    return _collection("Collection(microsoft.graph.educationUser)", members)
 
 
 def _class_assignments(match: re.Match, query: dict, me: str) -> tuple[int, dict]:
-    if match["cls"].lower() != CLASS_ID:
+    class_id = match["cls"].lower()
+    if class_id not in CLASSES:
         return _not_found(match["cls"])
-    return _collection(f"education/classes('{CLASS_ID}')/assignments", [ASSIGNMENT])
+    return _collection(f"education/classes('{class_id}')/assignments", [ASSIGNMENT] if class_id == CLASS_ID else [])
 
 
 def _class_assignment(match: re.Match, query: dict, me: str) -> tuple[int, dict]:
@@ -1653,14 +1735,18 @@ class Handler(BaseHTTPRequestHandler):
             self._send(status, body, headers={"Cache-Control": "no-store", "Pragma": "no-cache"})
 
     def _sim_admin(self, path: str, granted: bool) -> None:
-        """Simulator-only: what the school's admin does in Entra and SharePoint.
+        """Simulator-only: what the school's admin does in Entra, SharePoint and School Data Sync.
         POST approves or grants, DELETE withdraws or revokes."""
         if path == "/sim-admin/consent":
             set_admin_consent(granted)
         elif (match := re.fullmatch(r"/sim-admin/sites/(?P<site>[^/]+)/grant", unquote(path))) and match["site"].lower() in SITES:
             set_site_grant(match["site"], granted)
+        elif ((match := re.fullmatch(r"/sim-admin/classes/(?P<cls>[^/]+)/members/(?P<user>[^/]+)", unquote(path)))
+              and match["cls"].lower() in CLASSES and (user_id := account_for(match["user"]))):
+            set_class_member(match["cls"].lower(), user_id, granted)
         elif path == "/sim-admin/reset" and granted:
             reset_app_access()
+            reset_classes()
         else:
             self._send(404, {"error": "not_found"})
             return

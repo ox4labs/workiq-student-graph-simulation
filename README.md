@@ -73,6 +73,19 @@ Entra signs in whoever picks their account on its page. With no page here, the a
 | Demo Teacher, class teacher | `demo.teacher@neomind.test` | `7a9c1e3f-5b7d-4f9a-8c1e-3a5c7e9b1d4f` | `Class Teacher` | `teacher` (with a `teacher` block) |
 | Demo Principal, director | `principal@neomind.test` | `9e1a3c5f-7d9b-4b1d-a3f5-7c9e1b3d5f8a` | `Director` | `none` |
 
+Six more pupils have classes named the ways schools name them, for testing how a client works out what a child studies. Each signs in with `login_hint=<name>.demo@neomind.test`, and their tokens follow the same pattern with their first name (for example `sim-graph-token-ben-001`).
+
+| Pupil | Grade | Classes | What it tests |
+| --- | --- | --- | --- |
+| Ben | 4 | `Year 4 Maths`, `Year 4 Science` | One class for each subject |
+| Chloe | 4 | `Class 4B` | One class for everything, naming no subject |
+| Dan | 4 | `4B Sci`, with `course.subject` `Science` | The subject is in the class's course |
+| Elif | 4 | `Year 4 French` | A subject the client may not teach |
+| Femi | 5 | `Football Club`, `Year 5 History` | A club beside a lesson |
+| Grace | 4 | `Year 4 Maths`, `Year 4 Science` | Someone whose classes a test changes |
+
+`course` (with its `subject`) is in the Graph v1.0 `$metadata` for `educationClass`, though its reference page does not list it. A school's SIS may leave it empty, so only Dan's class and Amina's carry one.
+
 This is how a real tenant gives a role: Graph's `primaryRole` is only ever `student`, `teacher` or `none`, and a title such as "Director" or "Head Teacher" is the free-text `jobTitle` set by the school's IT or its SIS. There is no single "role" field. Through Work IQ, only `jobTitle` comes back by default: `/me` is allowed and `/education/me` is denied by the default policy below. The director is the school's principal (`principalEmail`) and teaches no class; the teacher is a member of the class and wrote its assignment. Only the student has calendar events and drive files.
 
 1. Send the user to the authorize endpoint (PKCE `code_challenge` optional but verified when present; `response_mode` `query`, `fragment` or `form_post`):
@@ -163,7 +176,8 @@ Approval, as the school's admin gives it:
 - `GET /{tenant}/adminconsent?client_id=...&redirect_uri=...&state=...` approves at once and redirects with `admin_consent=True&tenant=...`.
 - `POST` or `DELETE /sim-admin/consent` gives or withdraws the approval. Withdrawn, the app's tokens stop working (`401`) and a new sign-in is `AADSTS7000229`.
 - `POST` or `DELETE /sim-admin/sites/{site-id}/grant` grants or revokes one site.
-- `POST /sim-admin/reset` goes back to the start: approved, with the curriculum site granted.
+- `POST` or `DELETE /sim-admin/classes/{class-id}/members/{user-id or UPN}` puts someone in a class or takes them out.
+- `POST /sim-admin/reset` goes back to the start: approved, with the curriculum site granted and everyone in their first classes.
 
 ```bash
 curl -s http://127.0.0.1:8787/v1.0/sites/neomind.sharepoint.test:/sites/curriculum   -H 'Authorization: Bearer sim-app-token-neomind-import-001'
