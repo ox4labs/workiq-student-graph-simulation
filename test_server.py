@@ -556,5 +556,38 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(self.base_url(SIM_HOST="0.0.0.0", SIM_BASE_URL="http://127.0.0.1:8787/"), "http://127.0.0.1:8787")
 
 
+class PupilClassTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(server.reset_classes)
+
+    def classes(self, name):
+        me = server.account_for(f"{name}.demo@neomind.test")
+        return me, server.graph_fetch("/education/me/classes?$select=id,displayName,grade,course", me=me)[1]["value"]
+
+    def test_each_pupil_reads_only_their_own_classes(self):
+        self.assertEqual([c["displayName"] for c in self.classes("ben")[1]], ["Year 4 Maths", "Year 4 Science"])
+        self.assertEqual([c["displayName"] for c in self.classes("femi")[1]], ["Football Club", "Year 5 History"])
+        self.assertEqual([c["displayName"] for c in self.classes("amina")[1]], [server.CLASS["displayName"]])
+
+    def test_a_class_says_its_subject_only_when_its_course_does(self):
+        self.assertEqual(self.classes("dan")[1][0]["course"]["subject"], "Science")
+        self.assertIsNone(self.classes("chloe")[1][0]["course"])
+
+    def test_leaving_a_class_changes_one_pupil_until_the_reset(self):
+        grace, classes = self.classes("grace")
+        science = classes[1]["id"]
+        server.set_class_member(science, grace, False)
+        self.assertEqual([c["displayName"] for c in self.classes("grace")[1]], ["Year 4 Maths"])
+        self.assertEqual(len(self.classes("ben")[1]), 2)
+        members = server.graph_fetch(f"/education/classes/{science}/members")[1]["value"]
+        self.assertEqual([m["givenName"] for m in members], ["Ben"])
+        server.reset_classes()
+        self.assertEqual(len(self.classes("grace")[1]), 2)
+
+    def test_every_account_has_its_own_id_and_tokens(self):
+        for field in ("auth_code", "refresh_token", "graph_token", "workiq_token", "subject"):
+            self.assertEqual(len({a[field] for a in server.ACCOUNTS.values()}), len(server.ACCOUNTS))
+
+
 if __name__ == "__main__":
     unittest.main()
