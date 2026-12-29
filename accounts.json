@@ -7,6 +7,5 @@
   {"name": "Grace", "role": "student", "number": 16, "grade": "4", "classes": ["maths4", "science4"]},
   {"name": "Sam", "role": "none", "note": "a grown-up with no job at the school: a parent"},
   {"name": "Vera", "role": "none", "staff": ["Console.Viewer"], "note": "NeoMind staff: may look in the console"},
-  {"name": "Rafi", "role": "none", "staff": ["Console.Reviewer"], "note": "NeoMind staff: may review shared content"},
-  {"name": "Ada", "role": "none", "staff": ["Console.Admin"], "note": "NeoMind staff: may do everything in the console"}
+  {"name": "Ada", "role": "none", "staff": ["Console.Admin"], "note": "NeoMind staff: reviews content and manages in the console"}
 ]
