@@ -386,6 +386,21 @@ class SignInAsTests(ServerCase):
                 self.assertNotIn(account[field], json.dumps(body))
         self.assertIn(("sam.demo@neomind.test", "none"), [(a["userPrincipalName"], a["primaryRole"]) for a in body["value"]])
 
+    def test_the_console_takes_staff_with_a_role_and_nobody_else(self):
+        def sign_in(upn, tenant, client="neomind-console"):
+            query = urlencode({"client_id": client, "response_type": "code", "redirect_uri": "http://localhost/cb", "scope": "openid profile", "login_hint": upn})
+            _, headers, _ = self.request("GET", f"/{tenant}/oauth2/v2.0/authorize?{query}")
+            params = parse_qs(urlparse(headers["Location"]).query)
+            if "error" in params:
+                return params["error_description"][0].split(":")[0]
+            _, _, body = self.token(grant_type="authorization_code", client_id=client, code=params["code"][0], redirect_uri="http://localhost/cb")
+            return json.loads(base64.urlsafe_b64decode(body["id_token"].split(".")[1] + "=="))
+        claims = sign_in("ada@staff.neomind.test", server.STAFF_TENANT_ID)
+        self.assertEqual((claims["tid"], claims["roles"]), (server.STAFF_TENANT_ID, ["Console.Admin"]))
+        self.assertEqual(sign_in(server.TEACHER_UPN, server.STAFF_TENANT_ID), "AADSTS50020")
+        self.assertEqual(sign_in(server.TEACHER_UPN, "common"), "AADSTS50105")
+        self.assertNotIn("roles", sign_in("ada@staff.neomind.test", "common", "neomind-demo"))  # the school app's token says nothing of it
+
     def test_login_hint_signs_in_the_teacher(self):
         body = self.sign_in(f"{server.WORKIQ_SCOPE} openid offline_access", login_hint=server.TEACHER_UPN)
         claims = json.loads(base64.urlsafe_b64decode(body["id_token"].split(".")[1] + "=="))

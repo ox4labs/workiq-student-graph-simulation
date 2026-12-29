@@ -75,6 +75,8 @@ Entra signs in whoever picks their account on its page. With no page here, the a
 
 Everyone but these three is a line of `accounts.json`: add a person there (`role` is Graph's `primaryRole`), then restart. `GET /sim/accounts` lists everyone who can sign in, with no token. Sam (`sam.demo@neomind.test`, `none`) is a grown-up with no job at the school, for a parent.
 
+Vera, Rafi and Ada (`<name>@staff.neomind.test`) are NeoMind's own staff, in a second organisation (`tid` `1d4c7b2a-6e5f-4a3b-8c9d-2f1e0a9b8c7d`). For the client id `neomind-console` their id token carries `roles`, as Entra does for an app role: `Console.Viewer`, `Console.Reviewer` and `Console.Admin`. That app needs an assignment, so anyone else gets `AADSTS50105`; signing in at the staff tenant's own address refuses a school account with `AADSTS50020`.
+
 Six pupils have classes named the ways schools name them, for testing how a client works out what a child studies. Each signs in with `login_hint=<name>.demo@neomind.test`, and their tokens follow the same pattern with their first name (for example `sim-graph-token-ben-001`).
 
 | Pupil | Grade | Classes | What it tests |

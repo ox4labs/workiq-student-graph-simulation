@@ -36,7 +36,11 @@ GRAPH_CONTEXT = "https://graph.microsoft.com/v1.0/$metadata#"
 # --- Identity fixtures -------------------------------------------------------
 
 TENANT_ID = "8f3e2d1c-4b5a-4c6d-9e7f-0a1b2c3d4e5f"
-TENANT_ALIASES = {"common", "organizations", TENANT_ID, "neomind.test"}
+# NeoMind's own organisation, whose staff open the NeoMind console: a second tenant, so a client can be tested on
+# keeping a school's accounts out. The console's app registration gives app roles and needs an assignment.
+STAFF_TENANT_ID = "1d4c7b2a-6e5f-4a3b-8c9d-2f1e0a9b8c7d"
+CONSOLE_CLIENT_ID = "neomind-console"
+TENANT_ALIASES = {"common", "organizations", TENANT_ID, "neomind.test", STAFF_TENANT_ID}
 AUTH_CODE = "sim-auth-code-student-001"
 REFRESH_TOKEN = "sim-refresh-token-student-001"
 # Entra issues one access token per resource: Graph and Work IQ reject each
@@ -333,12 +337,15 @@ MORE_CLASSES = {
 }
 
 
-def _account(name: str, role: str, number: int = 0, grade: str | None = None, classes: tuple[str, ...] = (), note: str = "") -> tuple[str, dict]:
-    """One person of accounts.json. role is Graph's primaryRole: student, teacher or none."""
+def _account(name: str, role: str, number: int = 0, grade: str | None = None, classes: tuple[str, ...] = (), note: str = "",
+             staff: tuple[str, ...] = ()) -> tuple[str, dict]:
+    """One person of accounts.json. role is Graph's primaryRole: student, teacher or none. staff: a NeoMind employee, with
+    these app roles in the console."""
     key = name.lower()
     user_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"neomind-sim/pupil/{key}"))
-    who = {"displayName": f"{name} Demo", "givenName": name, "surname": "Demo", "mail": f"{key}.demo@neomind.test",
-           "userPrincipalName": f"{key}.demo@neomind.test", "id": user_id}
+    upn = f"{key}@staff.neomind.test" if staff else f"{key}.demo@neomind.test"
+    surname = "Staff" if staff else "Demo"
+    who = {"displayName": f"{name} {surname}", "givenName": name, "surname": surname, "mail": upn, "userPrincipalName": upn, "id": user_id}
     education = {**{"student": EDUCATION_STUDENT, "teacher": EDUCATION_TEACHER, "none": EDUCATION_DIRECTOR}[role], **who}
     if role == "student":
         education["student"] = {**EDUCATION_STUDENT["student"], "externalId": f"demo-student-{number:02d}", "grade": grade,
@@ -347,7 +354,9 @@ def _account(name: str, role: str, number: int = 0, grade: str | None = None, cl
         "user": {**(TEACHER if role == "teacher" else STUDENT), **who},
         "education": education,
         "classes": [MORE_CLASSES[k] for k in classes],
-        "schools": [SCHOOL],
+        "schools": [] if staff else [SCHOOL],
+        "tenant": STAFF_TENANT_ID if staff else TENANT_ID,
+        "app_roles": list(staff),
         "events": [],
         "drive": {},
         "auth_code": f"sim-auth-code-{key}-001",
@@ -399,7 +408,7 @@ def account_list() -> list[dict]:
     return [{"id": user_id, "userPrincipalName": a["user"]["userPrincipalName"], "displayName": a["user"]["displayName"],
              "jobTitle": a["user"]["jobTitle"], "primaryRole": a["education"]["primaryRole"],
              "grade": (a["education"].get("student") or {}).get("grade"), "classes": [c["displayName"] for c in a["classes"]],
-             "school": a["schools"][0]["displayName"]} for user_id, a in ACCOUNTS.items()]
+             "school": a["schools"][0]["displayName"] if a["schools"] else None, "consoleRoles": a.get("app_roles", [])} for user_id, a in ACCOUNTS.items()]
 
 
 # --- Graph router ------------------------------------------------------------
@@ -1497,9 +1506,10 @@ def token_response(form: dict, client_id: str) -> tuple[int, dict]:
         body["refresh_token"] = account["refresh_token"]
     if "openid" in requested:
         now = int(time.time())
+        tenant = account.get("tenant", TENANT_ID)
         claims = {
             "aud": client_id,
-            "iss": f"{BASE_URL}/{TENANT_ID}/v2.0",
+            "iss": f"{BASE_URL}/{tenant}/v2.0",
             "iat": now,
             "nbf": now,
             "exp": now + 3600,
@@ -1507,9 +1517,11 @@ def token_response(form: dict, client_id: str) -> tuple[int, dict]:
             "oid": user_id,
             "preferred_username": account["user"]["userPrincipalName"],
             "sub": account["subject"],
-            "tid": TENANT_ID,
+            "tid": tenant,
             "ver": "2.0",
         }
+        if client_id == CONSOLE_CLIENT_ID and account.get("app_roles"):
+            claims["roles"] = account["app_roles"]  # Entra leaves the claim out when there is none
         if nonce:
             claims["nonce"] = nonce
         body["id_token"] = _unsigned_jwt(claims)
@@ -1728,7 +1740,7 @@ class Handler(BaseHTTPRequestHandler):
         elif endpoint.endswith("keys"):
             self._send(200, {"keys": []})
         elif endpoint.endswith("authorize"):
-            self._authorize({key: values[-1] for key, values in parse_qs(parsed.query).items()})
+            self._authorize({key: values[-1] for key, values in parse_qs(parsed.query).items()}, tenant)
         elif endpoint == "adminconsent":
             self._admin_consent({key: values[-1] for key, values in parse_qs(parsed.query).items()})
         else:
@@ -1780,7 +1792,7 @@ class Handler(BaseHTTPRequestHandler):
         separator = "&" if "?" in query["redirect_uri"] else "?"
         self._redirect(query["redirect_uri"] + separator + urlencode(params))
 
-    def _authorize(self, query: dict) -> None:
+    def _authorize(self, query: dict, tenant: str = "common") -> None:
         for required in ("client_id", "redirect_uri"):
             if not query.get(required):
                 # Without a trusted redirect URI, Entra shows an error page instead of redirecting.
@@ -1822,6 +1834,13 @@ class Handler(BaseHTTPRequestHandler):
         user_id = account_for(who)
         if user_id is None:
             fail("invalid_request", 50034, f"The user account {who} does not exist in the {TENANT_ID} directory.")
+            return
+        account = ACCOUNTS[user_id]
+        if tenant == STAFF_TENANT_ID and account.get("tenant") != STAFF_TENANT_ID:
+            fail("access_denied", 50020, f"User account '{who}' from identity provider does not exist in tenant 'NeoMind' and cannot access the application.")
+            return
+        if query["client_id"] == CONSOLE_CLIENT_ID and not account.get("app_roles"):
+            fail("access_denied", 50105, f"The signed in user '{who}' is not assigned to a role for the application '{CONSOLE_CLIENT_ID}'.")
             return
         code = f"sim-auth-code-{uuid.uuid4().hex}"  # a new one each time: two browsers may sign in as one person at once
         PENDING_AUTHORIZATIONS[code] = {
