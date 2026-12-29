@@ -258,9 +258,10 @@ class HttpTests(ServerCase):
         status, headers, _ = self.request("GET", f"/common/oauth2/v2.0/authorize?{query}")
         self.assertEqual(status, 302)
         params = parse_qs(urlparse(headers["Location"]).query)
-        self.assertEqual((params["code"], params["state"]), ([server.AUTH_CODE], ["demo"]))
+        self.assertEqual(params["state"], ["demo"])
+        code = params["code"][0]
 
-        status, _, body = self.token(grant_type="authorization_code", client_id="neomind-demo", code=server.AUTH_CODE, redirect_uri="http://127.0.0.1:3000/callback", code_verifier=verifier)
+        status, _, body = self.token(grant_type="authorization_code", client_id="neomind-demo", code=code, redirect_uri="http://127.0.0.1:3000/callback", code_verifier=verifier)
         self.assertEqual(status, 200)
         self.assertEqual(body["access_token"], server.WORKIQ_TOKEN)
         self.assertEqual(body["refresh_token"], server.REFRESH_TOKEN)
@@ -273,8 +274,9 @@ class HttpTests(ServerCase):
 
     def test_pkce_mismatch_is_rejected(self):
         query = urlencode({"client_id": "c", "response_type": "code", "redirect_uri": "http://localhost/cb", "scope": "User.Read", "code_challenge": "x" * 43, "code_challenge_method": "S256"})
-        self.request("GET", f"/common/oauth2/v2.0/authorize?{query}")
-        status, _, body = self.token(grant_type="authorization_code", client_id="c", code=server.AUTH_CODE, redirect_uri="http://localhost/cb", code_verifier="wrong")
+        _, headers, _ = self.request("GET", f"/common/oauth2/v2.0/authorize?{query}")
+        code = parse_qs(urlparse(headers["Location"]).query)["code"][0]
+        status, _, body = self.token(grant_type="authorization_code", client_id="c", code=code, redirect_uri="http://localhost/cb", code_verifier="wrong")
         self.assertEqual((status, body["error"], body["error_codes"]), (400, "invalid_grant", [501481]))
         server.PENDING_AUTHORIZATIONS.clear()
 
@@ -363,6 +365,26 @@ class SignInAsTests(ServerCase):
         status, _, body = self.token(grant_type="authorization_code", client_id="c", code=params["code"][0], redirect_uri="http://localhost/cb")
         self.assertEqual(status, 200)
         return body
+
+    def test_two_browsers_can_sign_in_as_one_person_at_once(self):
+        query = {"client_id": "c", "response_type": "code", "redirect_uri": "http://localhost/cb", "scope": "User.Read", "login_hint": server.DIRECTOR_UPN}
+        codes = []
+        for _ in range(2):
+            _, headers, _ = self.request("GET", "/common/oauth2/v2.0/authorize?" + urlencode(query))
+            codes.append(parse_qs(urlparse(headers["Location"]).query)["code"][0])
+        for code in codes:
+            status, _, _ = self.token(grant_type="authorization_code", client_id="c", code=code, redirect_uri="http://localhost/cb")
+            self.assertEqual(status, 200)
+            status, _, _ = self.token(grant_type="authorization_code", client_id="c", code=code, redirect_uri="http://localhost/cb")
+            self.assertEqual(status, 400)  # once each
+
+    def test_the_list_of_accounts_holds_no_token(self):
+        status, _, body = self.request("GET", "/sim/accounts")
+        self.assertEqual((status, len(body["value"])), (200, len(server.ACCOUNTS)))
+        for account in server.ACCOUNTS.values():
+            for field in ("auth_code", "refresh_token", "graph_token", "workiq_token", "subject"):
+                self.assertNotIn(account[field], json.dumps(body))
+        self.assertIn(("sam.demo@neomind.test", "none"), [(a["userPrincipalName"], a["primaryRole"]) for a in body["value"]])
 
     def test_login_hint_signs_in_the_teacher(self):
         body = self.sign_in(f"{server.WORKIQ_SCOPE} openid offline_access", login_hint=server.TEACHER_UPN)

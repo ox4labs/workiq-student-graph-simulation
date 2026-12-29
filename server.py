@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlencode, urlparse
 
 HOST = os.environ.get("SIM_HOST", "127.0.0.1")
@@ -332,16 +333,20 @@ MORE_CLASSES = {
 }
 
 
-def _pupil(name: str, number: int, grade: str, class_keys: tuple[str, ...]) -> tuple[str, dict]:
-    key, user_id = name.lower(), str(uuid.uuid5(uuid.NAMESPACE_URL, f"neomind-sim/pupil/{name.lower()}"))
+def _account(name: str, role: str, number: int = 0, grade: str | None = None, classes: tuple[str, ...] = (), note: str = "") -> tuple[str, dict]:
+    """One person of accounts.json. role is Graph's primaryRole: student, teacher or none."""
+    key = name.lower()
+    user_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"neomind-sim/pupil/{key}"))
     who = {"displayName": f"{name} Demo", "givenName": name, "surname": "Demo", "mail": f"{key}.demo@neomind.test",
            "userPrincipalName": f"{key}.demo@neomind.test", "id": user_id}
+    education = {**{"student": EDUCATION_STUDENT, "teacher": EDUCATION_TEACHER, "none": EDUCATION_DIRECTOR}[role], **who}
+    if role == "student":
+        education["student"] = {**EDUCATION_STUDENT["student"], "externalId": f"demo-student-{number:02d}", "grade": grade,
+                                "graduationYear": None, "studentNumber": f"{number:04d}"}
     return user_id, {
-        "user": {**STUDENT, **who},
-        "education": {**EDUCATION_STUDENT, **who, "student": {
-            **EDUCATION_STUDENT["student"], "externalId": f"demo-student-{number:02d}", "grade": grade, "graduationYear": None,
-            "studentNumber": f"{number:04d}"}},
-        "classes": [MORE_CLASSES[k] for k in class_keys],
+        "user": {**(TEACHER if role == "teacher" else STUDENT), **who},
+        "education": education,
+        "classes": [MORE_CLASSES[k] for k in classes],
         "schools": [SCHOOL],
         "events": [],
         "drive": {},
@@ -353,14 +358,8 @@ def _pupil(name: str, number: int, grade: str, class_keys: tuple[str, ...]) -> t
     }
 
 
-ACCOUNTS.update([
-    _pupil("Ben", 11, "4", ("maths4", "science4")),  # one class for each subject
-    _pupil("Chloe", 12, "4", ("4b",)),  # one class for everything, which names no subject
-    _pupil("Dan", 13, "4", ("4bsci",)),  # a short name, with the subject in its course
-    _pupil("Elif", 14, "4", ("french4",)),
-    _pupil("Femi", 15, "5", ("football", "history5")),  # a club beside a lesson
-    _pupil("Grace", 16, "4", ("maths4", "science4")),
-])
+# Everyone but the student, the teacher and the principal above is a line of accounts.json: add one there.
+ACCOUNTS.update(_account(**row) for row in json.loads(Path(__file__).with_name("accounts.json").read_text(encoding="utf-8")))
 CLASSES = {CLASS_ID: CLASS, **{c["id"]: c for c in MORE_CLASSES.values()}}
 START_CLASSES = {user_id: list(account["classes"]) for user_id, account in ACCOUNTS.items()}
 
@@ -393,6 +392,15 @@ def account_for(user: str | None) -> str | None:
         (user_id for user_id, account in ACCOUNTS.items() if lowered in (user_id, account["user"]["userPrincipalName"].lower())),
         None,
     )
+
+
+def account_list() -> list[dict]:
+    """Who can sign in here, for a client's own list of test people. Never a token or a code."""
+    return [{"id": user_id, "userPrincipalName": a["user"]["userPrincipalName"], "displayName": a["user"]["displayName"],
+             "jobTitle": a["user"]["jobTitle"], "primaryRole": a["education"]["primaryRole"],
+             "grade": (a["education"].get("student") or {}).get("grade"), "classes": [c["displayName"] for c in a["classes"]],
+             "school": a["schools"][0]["displayName"]} for user_id, a in ACCOUNTS.items()]
+
 
 # --- Graph router ------------------------------------------------------------
 
@@ -1436,10 +1444,10 @@ def token_response(form: dict, client_id: str) -> tuple[int, dict]:
     nonce = None
     if grant_type == "authorization_code":
         code = form.get("code")
-        user_id = AUTH_CODES.get(code)
+        pending = PENDING_AUTHORIZATIONS.get(code)
+        user_id = pending["user_id"] if pending else AUTH_CODES.get(code)
         if user_id is None:
             return 400, entra_error("invalid_grant", 70000, "The provided value for the 'code' parameter is not valid.")
-        pending = PENDING_AUTHORIZATIONS.get(code)
         if pending:
             if form.get("redirect_uri") != pending["redirect_uri"]:
                 return 400, entra_error(
@@ -1460,7 +1468,8 @@ def token_response(form: dict, client_id: str) -> tuple[int, dict]:
                         "The Code_Verifier does not match the code_challenge supplied in the authorization request.",
                     )
             nonce = pending["nonce"]
-            PENDING_AUTHORIZATIONS.pop(code)  # codes are single-use
+            if PENDING_AUTHORIZATIONS.pop(code, None) is None:  # codes are single-use, also when two redeem it at once
+                return 400, entra_error("invalid_grant", 70000, "The provided value for the 'code' parameter is not valid.")
         scope = form.get("scope") or (pending["scope"] if pending else "")
     elif grant_type == "refresh_token":
         user_id = REFRESH_TOKENS.get(form.get("refresh_token"))
@@ -1565,6 +1574,8 @@ class Handler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path == "/health":
             self._send(200, {"status": "ok"})
+        elif parsed.path == "/sim/accounts":
+            self._send(200, {"value": account_list()})
         elif parsed.path.startswith("/v1.0/"):
             self._graph_get(parsed)
         elif parsed.path.startswith("/sim-download/"):
@@ -1812,8 +1823,9 @@ class Handler(BaseHTTPRequestHandler):
         if user_id is None:
             fail("invalid_request", 50034, f"The user account {who} does not exist in the {TENANT_ID} directory.")
             return
-        code = ACCOUNTS[user_id]["auth_code"]
+        code = f"sim-auth-code-{uuid.uuid4().hex}"  # a new one each time: two browsers may sign in as one person at once
         PENDING_AUTHORIZATIONS[code] = {
+            "user_id": user_id,
             "redirect_uri": redirect_uri,
             "scope": query["scope"],
             "code_challenge": challenge,

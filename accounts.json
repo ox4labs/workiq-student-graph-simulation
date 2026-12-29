@@ -1,0 +1,9 @@
+[
+  {"name": "Ben", "role": "student", "number": 11, "grade": "4", "classes": ["maths4", "science4"], "note": "one class for each subject"},
+  {"name": "Chloe", "role": "student", "number": 12, "grade": "4", "classes": ["4b"], "note": "one class for everything, which names no subject"},
+  {"name": "Dan", "role": "student", "number": 13, "grade": "4", "classes": ["4bsci"], "note": "a short name, with the subject in its course"},
+  {"name": "Elif", "role": "student", "number": 14, "grade": "4", "classes": ["french4"]},
+  {"name": "Femi", "role": "student", "number": 15, "grade": "5", "classes": ["football", "history5"], "note": "a club beside a lesson"},
+  {"name": "Grace", "role": "student", "number": 16, "grade": "4", "classes": ["maths4", "science4"]},
+  {"name": "Sam", "role": "none", "note": "a grown-up with no job at the school: a parent"}
+]

@@ -3,7 +3,7 @@
 FROM python:3.12-slim
 
 WORKDIR /sim
-COPY server.py test_server.py ./
+COPY server.py accounts.json test_server.py ./
 
 # Inside the container the loopback default would be unreachable through a
 # published port, so listen on every container interface. SIM_BASE_URL is the
