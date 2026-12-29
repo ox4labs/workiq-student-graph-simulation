@@ -55,7 +55,7 @@ Entra issues an access token for **one resource per request**, so Graph and Work
 | Item | Value |
 | --- | --- |
 | Tenant ID | `8f3e2d1c-4b5a-4c6d-9e7f-0a1b2c3d4e5f` (also accepts `common`, `organizations`) |
-| Authorization code | `sim-auth-code-student-001` |
+| Authorization code | A new one for each sign-in, used once. `sim-auth-code-student-001` also works without one, for trying the token endpoint by hand. |
 | Graph access token (scopes `User.Read EduRoster.ReadBasic EduAssignments.ReadBasic Calendars.Read Files.Read`) | `sim-graph-token-student-001` |
 | Work IQ access token (scope `api://workiq.svc.cloud.microsoft/WorkIQAgent.Ask`) | `sim-workiq-token-student-001` |
 | Refresh token (issued with `offline_access`) | `sim-refresh-token-student-001` |
@@ -73,7 +73,9 @@ Entra signs in whoever picks their account on its page. With no page here, the a
 | Demo Teacher, class teacher | `demo.teacher@neomind.test` | `7a9c1e3f-5b7d-4f9a-8c1e-3a5c7e9b1d4f` | `Class Teacher` | `teacher` (with a `teacher` block) |
 | Demo Principal, director | `principal@neomind.test` | `9e1a3c5f-7d9b-4b1d-a3f5-7c9e1b3d5f8a` | `Director` | `none` |
 
-Six more pupils have classes named the ways schools name them, for testing how a client works out what a child studies. Each signs in with `login_hint=<name>.demo@neomind.test`, and their tokens follow the same pattern with their first name (for example `sim-graph-token-ben-001`).
+Everyone but these three is a line of `accounts.json`: add a person there (`role` is Graph's `primaryRole`), then restart. `GET /sim/accounts` lists everyone who can sign in, with no token. Sam (`sam.demo@neomind.test`, `none`) is a grown-up with no job at the school, for a parent.
+
+Six pupils have classes named the ways schools name them, for testing how a client works out what a child studies. Each signs in with `login_hint=<name>.demo@neomind.test`, and their tokens follow the same pattern with their first name (for example `sim-graph-token-ben-001`).
 
 | Pupil | Grade | Classes | What it tests |
 | --- | --- | --- | --- |
@@ -122,6 +124,7 @@ Discovery: `GET /{tenant}/v2.0/.well-known/openid-configuration` (Entra's format
 | `POST /mcp` | Work IQ MCP, Streamable HTTP (JSON responses). | Work IQ token |
 | `GET /v1.0/...` | Microsoft Graph v1.0 reads. | Graph token |
 | `GET /v1.0/sites/...` | The school's curriculum site, read by NeoMind's app. | App token |
+| `GET /sim/accounts` | Simulator only: who can sign in here (name, UPN, role, grade, classes). | No |
 | `POST`/`DELETE /sim-admin/...` | Simulator only: what the school's admin approves or withdraws. | No |
 
 ### Microsoft Graph reads
