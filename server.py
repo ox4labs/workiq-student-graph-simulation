@@ -18,6 +18,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from html import escape
 from http import HTTPStatus
@@ -337,7 +338,7 @@ MORE_CLASSES = {
 }
 
 
-def _account(name: str, role: str, number: int = 0, grade: str | None = None, classes: tuple[str, ...] = (), note: str = "",
+def _new_account(name: str, role: str, number: int = 0, grade: str | None = None, classes: tuple[str, ...] = (), note: str = "",
              staff: tuple[str, ...] = ()) -> tuple[str, dict]:
     """One person of accounts.json. role is Graph's primaryRole: student, teacher or none. staff: a NeoMind employee, with
     these app roles in the console."""
@@ -368,7 +369,7 @@ def _account(name: str, role: str, number: int = 0, grade: str | None = None, cl
 
 
 # Everyone but the student, the teacher and the principal above is a line of accounts.json: add one there.
-ACCOUNTS.update(_account(**row) for row in json.loads(Path(__file__).with_name("accounts.json").read_text(encoding="utf-8")))
+ACCOUNTS.update(_new_account(**row) for row in json.loads(Path(__file__).with_name("accounts.json").read_text(encoding="utf-8")))
 CLASSES = {CLASS_ID: CLASS, **{c["id"]: c for c in MORE_CLASSES.values()}}
 START_CLASSES = {user_id: list(account["classes"]) for user_id, account in ACCOUNTS.items()}
 
@@ -397,18 +398,52 @@ def account_for(user: str | None) -> str | None:
     if not user:
         return None
     lowered = user.lower()
-    return next(
-        (user_id for user_id, account in ACCOUNTS.items() if lowered in (user_id, account["user"]["userPrincipalName"].lower())),
+    found = next(
+        (user_id for user_id, account in list(ACCOUNTS.items()) if lowered in (user_id, account["user"]["userPrincipalName"].lower())),
         None,
     )
+    return found or _make_person(lowered)
 
 
-def account_list() -> list[dict]:
-    """Who can sign in here, for a client's own list of test people. Never a token or a code."""
+MADE_UPN = re.compile(r"([a-z0-9-]{1,40})\.([a-z0-9-]{1,60})\.(student|teacher|none)@people\.neomind\.test")
+
+
+def _make_person(upn: str) -> str | None:
+    """A person nobody listed, made from the name they sign in with: <group>.<first-last>.<primaryRole>@people.neomind.test.
+    The same name is always the same person, so a client may invent people and nothing is kept here."""
+    match = MADE_UPN.fullmatch(upn)
+    if match is None:
+        return None
+    group, name, role = match.groups()
+    key = f"{group}.{name}.{role}"
+    first, _, last = name.replace("-", " ").title().strip().partition(" ")
+    _, account = _new_account(first or name, role)
+    user_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"neomind-sim/made/{key}"))
+    who = {"displayName": f"{first} {last}".strip(), "givenName": first, "surname": last, "mail": upn, "userPrincipalName": upn, "id": user_id}
+    account["user"] = {**account["user"], **who}
+    account["education"] = {**account["education"], **who}
+    if role == "student":
+        account["education"]["student"] = {**account["education"]["student"], "externalId": key, "studentNumber": None}
+    for field, index in (("auth_code", AUTH_CODES), ("refresh_token", REFRESH_TOKENS), ("graph_token", GRAPH_TOKENS), ("workiq_token", WORKIQ_TOKENS)):
+        account[field] = f"sim-{field.replace('_', '-')}-{key}"
+        index[account[field]] = user_id
+    account["subject"] = f"sim-pairwise-subject-{key}"
+    START_CLASSES[user_id] = []
+    ACCOUNTS[user_id] = account
+    MADE.add(user_id)
+    return user_id
+
+
+MADE: set[str] = set()
+
+
+def account_list(also: Iterable[str] = ()) -> list[dict]:
+    """Who can sign in here, for a client's own list of test people, and the made people it names. Never a token or a code."""
+    named = {account_for(upn) for upn in also}
     return [{"id": user_id, "userPrincipalName": a["user"]["userPrincipalName"], "displayName": a["user"]["displayName"],
              "jobTitle": a["user"]["jobTitle"], "primaryRole": a["education"]["primaryRole"],
              "grade": (a["education"].get("student") or {}).get("grade"), "classes": [c["displayName"] for c in a["classes"]],
-             "school": a["schools"][0]["displayName"] if a["schools"] else None, "consoleRoles": a.get("app_roles", [])} for user_id, a in ACCOUNTS.items()]
+             "school": a["schools"][0]["displayName"] if a["schools"] else None, "consoleRoles": a.get("app_roles", [])} for user_id, a in list(ACCOUNTS.items()) if user_id not in MADE or user_id in named]
 
 
 # --- Graph router ------------------------------------------------------------
@@ -1587,7 +1622,7 @@ class Handler(BaseHTTPRequestHandler):
         if parsed.path == "/health":
             self._send(200, {"status": "ok"})
         elif parsed.path == "/sim/accounts":
-            self._send(200, {"value": account_list()})
+            self._send(200, {"value": account_list(parse_qs(parsed.query).get("upn", []))})
         elif parsed.path.startswith("/v1.0/"):
             self._graph_get(parsed)
         elif parsed.path.startswith("/sim-download/"):

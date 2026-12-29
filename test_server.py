@@ -380,11 +380,26 @@ class SignInAsTests(ServerCase):
 
     def test_the_list_of_accounts_holds_no_token(self):
         status, _, body = self.request("GET", "/sim/accounts")
-        self.assertEqual((status, len(body["value"])), (200, len(server.ACCOUNTS)))
+        self.assertEqual((status, len(body["value"])), (200, len(server.ACCOUNTS) - len(server.MADE)))
         for account in server.ACCOUNTS.values():
             for field in ("auth_code", "refresh_token", "graph_token", "workiq_token", "subject"):
                 self.assertNotIn(account[field], json.dumps(body))
         self.assertIn(("sam.demo@neomind.test", "none"), [(a["userPrincipalName"], a["primaryRole"]) for a in body["value"]])
+
+    def test_a_person_can_be_made_up_from_the_name_they_sign_in_with(self):
+        upn = "elm.nora-bell.student@people.neomind.test"
+        before = len(self.request("GET", "/sim/accounts")[2]["value"])
+        _, _, body = self.request("GET", f"/sim/accounts?upn={upn}&upn=nobody@elsewhere.test")
+        nora = next(a for a in body["value"] if a["userPrincipalName"] == upn)
+        self.assertEqual((len(body["value"]), nora["displayName"], nora["primaryRole"], nora["classes"]), (before + 1, "Nora Bell", "student", []))
+        self.assertEqual(server.account_for(upn.upper()), nora["id"])  # always the same person
+        self.assertEqual(len(self.request("GET", "/sim/accounts")[2]["value"]), before)  # listed only when named
+        query = urlencode({"client_id": "c", "response_type": "code", "redirect_uri": "http://localhost/cb", "scope": "openid profile", "login_hint": upn})
+        _, headers, _ = self.request("GET", f"/{server.TENANT_ID}/oauth2/v2.0/authorize?{query}")
+        _, _, tokens = self.token(grant_type="authorization_code", client_id="c", code=parse_qs(urlparse(headers["Location"]).query)["code"][0], redirect_uri="http://localhost/cb")
+        self.assertIn("id_token", tokens)
+        for bad in ("nora@people.neomind.test", "elm.nora.boss@people.neomind.test", "elm.nora.none@people.neomind.test.evil"):
+            self.assertIsNone(server.account_for(bad))
 
     def test_the_console_takes_staff_with_a_role_and_nobody_else(self):
         def sign_in(upn, tenant, client="neomind-console"):
