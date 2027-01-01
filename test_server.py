@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import unittest
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from http.server import ThreadingHTTPServer
 from urllib.parse import parse_qs, urlencode, urlparse
@@ -42,6 +43,19 @@ class GraphFetchTests(unittest.TestCase):
         _, body = server.graph_fetch(f"/education/classes/{server.CLASS_ID}/assignments")
         self.assertEqual(body["value"][0]["status"], "assigned")
         self.assertEqual(body["value"][0]["classId"], server.CLASS_ID)
+
+    def test_a_student_reads_the_work_coming_up_in_every_class(self):
+        now = datetime.now(timezone.utc)
+        window = f"$filter=dueDateTime ge {now:%Y-%m-%dT00:00:00Z} and dueDateTime lt {now + timedelta(days=7):%Y-%m-%dT00:00:00Z}&$orderby=dueDateTime&$select=displayName,dueDateTime"
+        _, body = server.graph_fetch(f"/education/me/assignments?{window}")
+        self.assertEqual([a["displayName"] for a in body["value"]], ["Perimeter worksheet", "Bring in a cereal box for our display"])
+        self.assertEqual(set(body["value"][0]), {"displayName", "dueDateTime"})
+        _, everything = server.graph_fetch("/education/me/assignments")
+        self.assertIn(None, [a["dueDateTime"] for a in everything["value"]])
+        self.assertTrue(all(a["instructions"] is None for a in everything["value"]))
+        chloe = server.account_for("chloe.demo@neomind.test")
+        self.assertEqual(server.graph_fetch("/education/me/assignments", chloe)[1]["value"], [])
+        self.assertEqual(server.graph_fetch("/education/me/assignments?$filter=status eq 'assigned'")[0], 400)
 
     def test_paths_are_case_insensitive(self):
         status, _ = server.graph_fetch("/Education/Me/Classes")
@@ -116,7 +130,8 @@ class WorkIQToolTests(unittest.TestCase):
     def test_search_paths_accepts_regex_and_uses_graph_templates(self):
         result = server.mcp_call("search_paths", {"filter": ".*assignments$"})
         paths = result["structuredContent"]["paths"]
-        self.assertEqual(paths, [{"path": "/education/classes/{educationClass-id}/assignments", "operations": ["fetch"]}])
+        self.assertEqual({p["path"] for p in paths}, {"/education/me/assignments", "/education/users/{educationUser-id}/assignments",
+                                                       "/education/classes/{educationClass-id}/assignments"})
 
     def test_get_schema_returns_a_collection_schema_as_text(self):
         result = server.mcp_call("get_schema", {"path": "/education/me/classes", "operationType": "fetch"})
