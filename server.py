@@ -14,12 +14,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import operator
 import os
 import re
 import time
 import uuid
 from collections.abc import Iterable
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from html import escape
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -372,6 +373,13 @@ def _new_account(name: str, role: str, number: int = 0, grade: str | None = None
 ACCOUNTS.update(_new_account(**row) for row in json.loads(Path(__file__).with_name("accounts.json").read_text(encoding="utf-8")))
 CLASSES = {CLASS_ID: CLASS, **{c["id"]: c for c in MORE_CLASSES.values()}}
 START_CLASSES = {user_id: list(account["classes"]) for user_id, account in ACCOUNTS.items()}
+# Work set in each class beside ASSIGNMENT (due long ago): a title and in how many days it is due, counted from now, so there
+# is always some coming up. None: no due date. A class not named here has none.
+SET_WORK = {
+    CLASS_ID: (("Perimeter worksheet", 1), ("Bring in a cereal box for our display", 3), ("Read for pleasure", None), ("Column addition practice", 20)),
+    MORE_CLASSES["science4"]["id"]: (("The functions of teeth", 2),),
+    MORE_CLASSES["history5"]["id"]: (("The Trojan War: make a poster", 4),),
+}
 
 
 def set_class_member(class_id: str, user_id: str, member: bool) -> None:
@@ -537,19 +545,59 @@ def _class_members(match: re.Match, query: dict, me: str) -> tuple[int, dict]:
     return _collection("Collection(microsoft.graph.educationUser)", members)
 
 
+def assignments_of(class_id: str) -> list[dict]:
+    """A class's assignments: the seeded one, and its SET_WORK due at 16:00 UTC that many days from today."""
+    found = [ASSIGNMENT] if class_id == CLASS_ID else []
+    today = _now().replace(hour=16, minute=0, second=0, microsecond=0)
+    for title, days in SET_WORK.get(class_id, ()):
+        due = None if days is None else (today + timedelta(days=days)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        found.append({**ASSIGNMENT, "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"neomind-sim/assignment/{class_id}/{title}")), "classId": class_id,
+                      "displayName": title, "instructions": {"content": f"{title}.", "contentType": "text"}, "dueDateTime": due})
+    return found
+
+
 def _class_assignments(match: re.Match, query: dict, me: str) -> tuple[int, dict]:
     class_id = match["cls"].lower()
     if class_id not in CLASSES:
         return _not_found(match["cls"])
-    return _collection(f"education/classes('{class_id}')/assignments", [ASSIGNMENT] if class_id == CLASS_ID else [])
+    return _collection(f"education/classes('{class_id}')/assignments", assignments_of(class_id))
 
 
 def _class_assignment(match: re.Match, query: dict, me: str) -> tuple[int, dict]:
-    if match["cls"].lower() != CLASS_ID:
+    class_id = match["cls"].lower()
+    if class_id not in CLASSES:
         return _not_found(match["cls"])
-    if match["assignment"].lower() != ASSIGNMENT_ID:
-        return _not_found(match["assignment"])
-    return _entity(f"education/classes('{CLASS_ID}')/assignments/$entity", ASSIGNMENT)
+    found = next((a for a in assignments_of(class_id) if a["id"] == match["assignment"].lower()), None)
+    return _entity(f"education/classes('{class_id}')/assignments/$entity", found) if found else _not_found(match["assignment"])
+
+
+DUE_FILTER = re.compile(r"dueDateTime (ge|gt|le|lt) (\S+)", re.IGNORECASE)
+COMPARE = {"ge": operator.ge, "gt": operator.gt, "le": operator.le, "lt": operator.lt}
+
+
+def _user_assignments(match: re.Match, query: dict, me: str) -> tuple[int, dict]:
+    """Every class's assignments in one call. Graph leaves the fields below null here. $filter takes dueDateTime comparisons
+    joined by `and`, and $orderby takes dueDateTime: what a client needs for the work coming up."""
+    account = _account(match["user"], me)
+    if account is None:
+        return _not_found(match["user"])
+    items = [{**a, "instructions": None, "assignedDateTime": None, "assignTo": None, "resourcesFolderUrl": None, "webUrl": None}
+             for c in account["classes"] for a in assignments_of(c["id"])]
+    options = {key.lower(): values[-1] for key, values in query.items()}
+    for clause in re.split(r"\s+and\s+", options["$filter"]) if options.get("$filter") else ():
+        said = DUE_FILTER.fullmatch(clause.strip())
+        try:
+            if said is None:
+                raise ValueError
+            compare, limit = COMPARE[said[1].lower()], _parse_datetime(said[2])
+        except ValueError:
+            return graph_error(400, "BadRequest", f"The simulator does not support the filter '{clause}'.")
+        items = [a for a in items if a["dueDateTime"] and compare(_parse_datetime(a["dueDateTime"]), limit)]
+    if options.get("$orderby"):
+        if options["$orderby"].lower() not in ("duedatetime", "duedatetime asc"):
+            return graph_error(400, "BadRequest", f"The simulator does not support ordering by '{options['$orderby']}'.")
+        items.sort(key=lambda a: a["dueDateTime"] or "")
+    return _collection("Collection(microsoft.graph.educationAssignment)", items)
 
 
 def _calendar_view(match: re.Match, query: dict, me: str) -> tuple[int, dict]:
@@ -598,6 +646,7 @@ GRAPH_ROUTES = [
     (_route(rf"/education/{USER}"), _education_user),
     (_route(rf"/education/{USER}/classes"), _user_classes),
     (_route(rf"/education/{USER}/schools"), _user_schools),
+    (_route(rf"/education/{USER}/assignments"), _user_assignments),
     (_route(r"/education/schools"), _schools),
     (_route(r"/education/schools/(?P<school>[^/]+)"), _school),
     (_route(r"/education/classes/(?P<cls>[^/]+)"), _class),
@@ -1028,9 +1077,11 @@ PATHS = {
     "/education/me": ("microsoft.graph.educationUser", False),
     "/education/me/classes": ("microsoft.graph.educationClass", True),
     "/education/me/schools": ("microsoft.graph.educationSchool", True),
+    "/education/me/assignments": ("microsoft.graph.educationAssignment", True),
     "/education/users/{educationUser-id}": ("microsoft.graph.educationUser", False),
     "/education/users/{educationUser-id}/classes": ("microsoft.graph.educationClass", True),
     "/education/users/{educationUser-id}/schools": ("microsoft.graph.educationSchool", True),
+    "/education/users/{educationUser-id}/assignments": ("microsoft.graph.educationAssignment", True),
     "/education/schools": ("microsoft.graph.educationSchool", True),
     "/education/schools/{educationSchool-id}": ("microsoft.graph.educationSchool", False),
     "/education/classes/{educationClass-id}": ("microsoft.graph.educationClass", False),

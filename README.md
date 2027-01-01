@@ -145,6 +145,7 @@ Supported paths (case-insensitive, like Graph; `$select` and `$top` work everywh
 - `/me/drive/root/search(q='...')` (matches any query against the seeded notes), `/me/drive/items/{id}`, `/me/drive/items/{id}/content` (302 to a download URL)
 - `/education/me`, `/education/me/classes`, `/education/me/schools`
 - `/education/users/{id}`, `/education/users/{id}/classes`, `/education/users/{id}/schools`
+- `/education/me/assignments`, `/education/users/{id}/assignments` (every class's work; `$filter` takes `dueDateTime` comparisons joined by `and`, `$orderby` takes `dueDateTime`). Its due days count from today (`SET_WORK` in `server.py`): Amina has some tomorrow, Chloe has none
 - `/education/schools`, `/education/schools/{id}`
 - `/education/classes/{id}`, `/education/classes/{id}/members`, `/education/classes/{id}/assignments`, `/education/classes/{id}/assignments/{id}`
 
